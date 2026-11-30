@@ -1,4 +1,4 @@
-﻿import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Camera,
   Upload,
@@ -11,6 +11,7 @@ import {
   WifiOff,
   CheckCircle2,
   HelpCircle,
+  X,
 } from 'lucide-react';
 import { runFaceInference, Detection } from './utils/ultralytics';
 
@@ -26,10 +27,13 @@ export default function App() {
   const [error, setError] = useState('');
   const [isOffline, setIsOffline] = useState(!navigator.onLine);
   const [installPrompt, setInstallPrompt] = useState<any>(null);
+  const [showInstallHelp, setShowInstallHelp] = useState(false);
+  const [cameraOpen, setCameraOpen] = useState(false);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const cameraInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     const onOnline = () => setIsOffline(false);
@@ -45,14 +49,62 @@ export default function App() {
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
       window.removeEventListener('beforeinstallprompt', onBeforeInstall);
+      stopCamera();
     };
   }, []);
 
+  const stopCamera = () => {
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+    setCameraOpen(false);
+  };
+
+  const startCamera = async () => {
+    setError('');
+    setTab('scanner');
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } },
+        audio: false,
+      });
+      streamRef.current = stream;
+      setCameraOpen(true);
+      setTimeout(() => {
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream;
+          videoRef.current.play();
+        }
+      }, 100);
+    } catch (err: any) {
+      setError('Camera access denied or unavailable. Allow camera permission in your browser address bar and try again.');
+    }
+  };
+
+  const captureFrame = () => {
+    const video = videoRef.current;
+    if (!video) return;
+    const tempCanvas = document.createElement('canvas');
+    tempCanvas.width = video.videoWidth || 640;
+    tempCanvas.height = video.videoHeight || 480;
+    const ctx = tempCanvas.getContext('2d');
+    if (!ctx) return;
+    ctx.drawImage(video, 0, 0, tempCanvas.width, tempCanvas.height);
+    const dataUrl = tempCanvas.toDataURL('image/jpeg', 0.92);
+    stopCamera();
+    setImageSrc(dataUrl);
+    scanImage(dataUrl);
+  };
+
   const handleInstall = async () => {
-    if (!installPrompt) return;
-    installPrompt.prompt();
-    await installPrompt.userChoice;
-    setInstallPrompt(null);
+    if (installPrompt) {
+      installPrompt.prompt();
+      await installPrompt.userChoice;
+      setInstallPrompt(null);
+    } else {
+      setShowInstallHelp(true);
+    }
   };
 
   const drawCanvas = (src: string, boxes: Detection[], refW: number, refH: number) => {
@@ -82,9 +134,9 @@ export default function App() {
         ctx.lineWidth = Math.max(3, img.naturalWidth * 0.004);
         ctx.strokeRect(x, y, w, h);
 
-        const label = ` (%)`;
+        const label = `${d.name} (${(d.confidence * 100).toFixed(1)}%)`;
         const fontSize = Math.max(16, Math.round(img.naturalWidth * 0.024));
-        ctx.font = `bold px sans-serif`;
+        ctx.font = `bold ${fontSize}px sans-serif`;
         const textWidth = ctx.measureText(label).width;
         ctx.fillStyle = '#10b981';
         ctx.fillRect(x, Math.max(0, y - fontSize - 10), textWidth + 16, fontSize + 10);
@@ -98,7 +150,7 @@ export default function App() {
     setError('');
     setDetections([]);
     if (!ENDPOINT || !API_KEY) {
-      setError('Missing VITE_ULTRALYTICS_ENDPOINT or VITE_ULTRALYTICS_API_KEY in Environment Variables.');
+      setError('Missing VITE_ULTRALYTICS_ENDPOINT or VITE_ULTRALYTICS_API_KEY in Vercel Environment Variables.');
       return;
     }
     setLoading(true);
@@ -121,6 +173,7 @@ export default function App() {
   const handleFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    stopCamera();
     const reader = new FileReader();
     reader.onload = () => {
       const dataUrl = reader.result as string;
@@ -140,7 +193,7 @@ export default function App() {
       )}
 
       <header className="border-b border-slate-800/80 bg-slate-900/70 backdrop-blur sticky top-0 z-20">
-        <div className="max-w-6xl mx-auto px-4 h-16 flex items-center justify-between">
+        <div className="max-w-6xl mx-auto px-4 h-16 flex items-center justify-between gap-2">
           <div className="flex items-center gap-3">
             <div className="w-9 h-9 rounded-lg bg-emerald-500/15 border border-emerald-500/40 flex items-center justify-center text-emerald-400">
               <ScanFace className="w-5 h-5" />
@@ -153,33 +206,55 @@ export default function App() {
 
           <nav className="flex items-center gap-1 bg-slate-950 p-1 rounded-lg border border-slate-800">
             <button
-              onClick={() => setTab('overview')}
-              className={`px-3 py-1.5 rounded-md text-xs font-medium transition `}
+              onClick={() => { stopCamera(); setTab('overview'); }}
+              className={`px-3 py-1.5 rounded-md text-xs font-medium transition ${
+                tab === 'overview' ? 'bg-emerald-500 text-slate-950' : 'text-slate-400 hover:text-slate-200'
+              }`}
             >
               Overview
             </button>
             <button
               onClick={() => setTab('scanner')}
-              className={`px-3 py-1.5 rounded-md text-xs font-medium transition `}
+              className={`px-3 py-1.5 rounded-md text-xs font-medium transition ${
+                tab === 'scanner' ? 'bg-emerald-500 text-slate-950' : 'text-slate-400 hover:text-slate-200'
+              }`}
             >
               Live Scanner
             </button>
           </nav>
 
-          {installPrompt ? (
-            <button
-              onClick={handleInstall}
-              className="flex items-center gap-1.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs px-3 py-2 rounded-lg transition"
-            >
-              <Download className="w-3.5 h-3.5" /> Install App
-            </button>
-          ) : (
-            <span className="hidden sm:inline-flex items-center gap-1.5 text-xs text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-2.5 py-1 rounded-full">
-              <ShieldCheck className="w-3.5 h-3.5" /> Zero Retention
-            </span>
-          )}
+          <button
+            onClick={handleInstall}
+            className="flex items-center gap-1.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs px-3.5 py-2 rounded-lg transition"
+          >
+            <Download className="w-3.5 h-3.5" /> Download App
+          </button>
         </div>
       </header>
+
+      {showInstallHelp && (
+        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-slate-700 rounded-2xl max-w-md w-full p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-white">Install FaceID Vision</h3>
+              <button onClick={() => setShowInstallHelp(false)} className="text-slate-400 hover:text-white">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <ul className="text-xs text-slate-300 space-y-2 list-disc pl-4">
+              <li><strong>Chrome / Edge (Desktop):</strong> Click the Install icon in the right side of the address bar, or open menu (⋮) → Cast, save, and share → Install page as app.</li>
+              <li><strong>Android Chrome:</strong> Tap menu (⋮) → Install app / Add to Home screen.</li>
+              <li><strong>iPhone Safari:</strong> Tap Share → Add to Home Screen.</li>
+            </ul>
+            <button
+              onClick={() => setShowInstallHelp(false)}
+              className="w-full bg-emerald-500 text-slate-950 font-semibold text-xs py-2.5 rounded-lg"
+            >
+              Got it
+            </button>
+          </div>
+        </div>
+      )}
 
       <main className="flex-1 max-w-6xl w-full mx-auto px-4 py-10">
         {tab === 'overview' ? (
@@ -192,7 +267,7 @@ export default function App() {
                 Real-Time Facial <span className="text-emerald-400">Identity Verification</span>
               </h2>
               <p className="text-slate-400 text-base leading-relaxed">
-                Upload a photograph or capture a live camera frame to verify registered identities with 1:1 HTML5
+                Upload a photograph or capture a live webcam frame to verify registered identities with 1:1 HTML5
                 Canvas bounding-box mapping. Built with zero biometric storage—frames are processed strictly in
                 temporary memory.
               </p>
@@ -202,6 +277,12 @@ export default function App() {
                   className="bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold px-5 py-3 rounded-xl text-sm flex items-center gap-2 transition"
                 >
                   <ScanFace className="w-4 h-4" /> Launch Scanner
+                </button>
+                <button
+                  onClick={handleInstall}
+                  className="bg-slate-800 hover:bg-slate-700 text-slate-100 font-semibold px-5 py-3 rounded-xl text-sm flex items-center gap-2 transition"
+                >
+                  <Download className="w-4 h-4" /> Download App
                 </button>
               </div>
             </div>
@@ -226,14 +307,6 @@ export default function App() {
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2">
                   <input ref={fileInputRef} type="file" accept="image/*" onChange={handleFile} className="hidden" />
-                  <input
-                    ref={cameraInputRef}
-                    type="file"
-                    accept="image/*"
-                    capture="user"
-                    onChange={handleFile}
-                    className="hidden"
-                  />
                   <button
                     onClick={() => fileInputRef.current?.click()}
                     className="bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs px-4 py-2.5 rounded-lg flex items-center gap-2 transition"
@@ -241,21 +314,21 @@ export default function App() {
                     <Upload className="w-4 h-4" /> Upload Photo
                   </button>
                   <button
-                    onClick={() => cameraInputRef.current?.click()}
+                    onClick={cameraOpen ? stopCamera : startCamera}
                     className="bg-slate-800 hover:bg-slate-700 text-slate-100 font-medium text-xs px-4 py-2.5 rounded-lg flex items-center gap-2 transition"
                   >
-                    <Camera className="w-4 h-4" /> Take Picture
+                    <Camera className="w-4 h-4" /> {cameraOpen ? 'Close Camera' : 'Take Picture'}
                   </button>
                 </div>
 
-                {imageSrc && (
+                {imageSrc && !cameraOpen && (
                   <div className="flex items-center gap-2">
                     <button
                       onClick={() => scanImage(imageSrc)}
                       disabled={loading}
                       className="bg-slate-800 hover:bg-slate-700 text-emerald-400 text-xs px-3 py-2 rounded-lg flex items-center gap-1.5 transition"
                     >
-                      <RefreshCw className={`w-3.5 h-3.5 `} /> Re-Scan
+                      <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} /> Re-Scan
                     </button>
                     <button
                       onClick={() => {
@@ -271,13 +344,23 @@ export default function App() {
                 )}
               </div>
 
-              <div className="min-h-[380px] rounded-xl bg-slate-950 border border-slate-800/80 flex items-center justify-center overflow-hidden p-2">
-                {imageSrc ? (
+              <div className="min-h-[380px] rounded-xl bg-slate-950 border border-slate-800/80 flex flex-col items-center justify-center overflow-hidden p-3 gap-3">
+                {cameraOpen ? (
+                  <>
+                    <video ref={videoRef} autoPlay playsInline muted className="max-w-full max-h-[460px] rounded-lg" />
+                    <button
+                      onClick={captureFrame}
+                      className="bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs px-5 py-2.5 rounded-lg flex items-center gap-2"
+                    >
+                      <Camera className="w-4 h-4" /> Capture & Scan
+                    </button>
+                  </>
+                ) : imageSrc ? (
                   <canvas ref={canvasRef} className="max-w-full max-h-[540px] rounded-lg object-contain" />
                 ) : (
                   <div className="text-center space-y-2 p-8">
                     <ScanFace className="w-10 h-10 text-slate-600 mx-auto" />
-                    <p className="text-sm text-slate-400">Upload a photo or capture a camera frame to begin.</p>
+                    <p className="text-sm text-slate-400">Upload a photo or click Take Picture to open your webcam.</p>
                   </div>
                 )}
               </div>
