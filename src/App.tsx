@@ -3,7 +3,6 @@ import {
   Camera,
   Upload,
   ScanFace,
-  ShieldCheck,
   AlertTriangle,
   Download,
   RefreshCw,
@@ -19,9 +18,10 @@ const ENDPOINT = import.meta.env.VITE_ULTRALYTICS_ENDPOINT || '';
 const API_KEY = import.meta.env.VITE_ULTRALYTICS_API_KEY || '';
 
 export default function App() {
-  const [tab, setTab] = useState<'overview' | 'scanner'>('overview');
+  const [tab, setTab] = useState<'overview' | 'scanner'>('scanner');
   const [imageSrc, setImageSrc] = useState<string | null>(null);
   const [detections, setDetections] = useState<Detection[]>([]);
+  const [inferenceSize, setInferenceSize] = useState<{ w: number; h: number } | null>(null);
   const [confThreshold, setConfThreshold] = useState<number>(0.35);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -34,6 +34,7 @@ export default function App() {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const mobileCamInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     const onOnline = () => setIsOffline(false);
@@ -53,6 +54,57 @@ export default function App() {
     };
   }, []);
 
+  // Bind WebRTC stream reliably once <video> mounts
+  useEffect(() => {
+    if (cameraOpen && videoRef.current && streamRef.current) {
+      videoRef.current.srcObject = streamRef.current;
+      videoRef.current.play().catch(() => {});
+    }
+  }, [cameraOpen]);
+
+  // Always draw the selected/captured photo immediately, then overlay boxes when ready
+  useEffect(() => {
+    if (!imageSrc || cameraOpen) return;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const img = new Image();
+    img.src = imageSrc;
+    img.onload = () => {
+      canvas.width = img.naturalWidth;
+      canvas.height = img.naturalHeight;
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(img, 0, 0);
+
+      if (detections.length > 0 && inferenceSize) {
+        const scaleX = img.naturalWidth / inferenceSize.w;
+        const scaleY = img.naturalHeight / inferenceSize.h;
+
+        detections.forEach((d) => {
+          const x = d.box.x1 * scaleX;
+          const y = d.box.y1 * scaleY;
+          const w = (d.box.x2 - d.box.x1) * scaleX;
+          const h = (d.box.y2 - d.box.y1) * scaleY;
+
+          ctx.strokeStyle = '#10b981';
+          ctx.lineWidth = Math.max(3, img.naturalWidth * 0.004);
+          ctx.strokeRect(x, y, w, h);
+
+          const label = `${d.name} (${(d.confidence * 100).toFixed(1)}%)`;
+          const fontSize = Math.max(16, Math.round(img.naturalWidth * 0.024));
+          ctx.font = `bold ${fontSize}px sans-serif`;
+          const textWidth = ctx.measureText(label).width;
+          ctx.fillStyle = '#10b981';
+          ctx.fillRect(x, Math.max(0, y - fontSize - 10), textWidth + 16, fontSize + 10);
+          ctx.fillStyle = '#020617';
+          ctx.fillText(label, x + 8, Math.max(fontSize, y - 6));
+        });
+      }
+    };
+  }, [imageSrc, detections, inferenceSize, cameraOpen]);
+
   const stopCamera = () => {
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((t) => t.stop());
@@ -64,6 +116,10 @@ export default function App() {
   const startCamera = async () => {
     setError('');
     setTab('scanner');
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      mobileCamInputRef.current?.click();
+      return;
+    }
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } },
@@ -71,23 +127,20 @@ export default function App() {
       });
       streamRef.current = stream;
       setCameraOpen(true);
-      setTimeout(() => {
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-          videoRef.current.play();
-        }
-      }, 100);
-    } catch (err: any) {
-      setError('Camera access denied or unavailable. Allow camera permission in your browser address bar and try again.');
+    } catch {
+      setError('Camera permission blocked or no webcam found. Allow camera access in your browser address bar, or use Upload Photo.');
     }
   };
 
   const captureFrame = () => {
     const video = videoRef.current;
-    if (!video) return;
+    if (!video || video.videoWidth === 0) {
+      setError('Camera is still warming up—wait a second and click Capture & Scan again.');
+      return;
+    }
     const tempCanvas = document.createElement('canvas');
-    tempCanvas.width = video.videoWidth || 640;
-    tempCanvas.height = video.videoHeight || 480;
+    tempCanvas.width = video.videoWidth;
+    tempCanvas.height = video.videoHeight;
     const ctx = tempCanvas.getContext('2d');
     if (!ctx) return;
     ctx.drawImage(video, 0, 0, tempCanvas.width, tempCanvas.height);
@@ -107,48 +160,10 @@ export default function App() {
     }
   };
 
-  const drawCanvas = (src: string, boxes: Detection[], refW: number, refH: number) => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-
-    const img = new Image();
-    img.src = src;
-    img.onload = () => {
-      canvas.width = img.naturalWidth;
-      canvas.height = img.naturalHeight;
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-      ctx.drawImage(img, 0, 0);
-
-      const scaleX = img.naturalWidth / refW;
-      const scaleY = img.naturalHeight / refH;
-
-      boxes.forEach((d) => {
-        const x = d.box.x1 * scaleX;
-        const y = d.box.y1 * scaleY;
-        const w = (d.box.x2 - d.box.x1) * scaleX;
-        const h = (d.box.y2 - d.box.y1) * scaleY;
-
-        ctx.strokeStyle = '#10b981';
-        ctx.lineWidth = Math.max(3, img.naturalWidth * 0.004);
-        ctx.strokeRect(x, y, w, h);
-
-        const label = `${d.name} (${(d.confidence * 100).toFixed(1)}%)`;
-        const fontSize = Math.max(16, Math.round(img.naturalWidth * 0.024));
-        ctx.font = `bold ${fontSize}px sans-serif`;
-        const textWidth = ctx.measureText(label).width;
-        ctx.fillStyle = '#10b981';
-        ctx.fillRect(x, Math.max(0, y - fontSize - 10), textWidth + 16, fontSize + 10);
-        ctx.fillStyle = '#020617';
-        ctx.fillText(label, x + 8, Math.max(fontSize, y - 6));
-      });
-    };
-  };
-
   const scanImage = async (srcToUse: string) => {
     setError('');
     setDetections([]);
+    setInferenceSize(null);
     if (!ENDPOINT || !API_KEY) {
       setError('Missing VITE_ULTRALYTICS_ENDPOINT or VITE_ULTRALYTICS_API_KEY in Vercel Environment Variables.');
       return;
@@ -161,8 +176,8 @@ export default function App() {
         apiKey: API_KEY,
         confThreshold,
       });
+      setInferenceSize({ w: width, h: height });
       setDetections(found);
-      drawCanvas(srcToUse, found, width, height);
     } catch (err: any) {
       setError(err?.message || 'Failed to reach inference endpoint.');
     } finally {
@@ -172,6 +187,7 @@ export default function App() {
 
   const handleFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     stopCamera();
     const reader = new FileReader();
@@ -242,7 +258,7 @@ export default function App() {
               </button>
             </div>
             <ul className="text-xs text-slate-300 space-y-2 list-disc pl-4">
-              <li><strong>Chrome / Edge (Desktop):</strong> Click the Install icon in the right side of the address bar, or open menu (⋮) → Cast, save, and share → Install page as app.</li>
+              <li><strong>Chrome / Edge (Desktop):</strong> Click the Install icon on the right side of the address bar, or open menu (⋮) → Cast, save, and share → Install page as app.</li>
               <li><strong>Android Chrome:</strong> Tap menu (⋮) → Install app / Add to Home screen.</li>
               <li><strong>iPhone Safari:</strong> Tap Share → Add to Home Screen.</li>
             </ul>
@@ -307,6 +323,7 @@ export default function App() {
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2">
                   <input ref={fileInputRef} type="file" accept="image/*" onChange={handleFile} className="hidden" />
+                  <input ref={mobileCamInputRef} type="file" accept="image/*" capture="user" onChange={handleFile} className="hidden" />
                   <button
                     onClick={() => fileInputRef.current?.click()}
                     className="bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs px-4 py-2.5 rounded-lg flex items-center gap-2 transition"
@@ -334,6 +351,7 @@ export default function App() {
                       onClick={() => {
                         setImageSrc(null);
                         setDetections([]);
+                        setInferenceSize(null);
                         setError('');
                       }}
                       className="bg-slate-800 hover:bg-rose-500/20 text-slate-400 hover:text-rose-400 p-2 rounded-lg transition"
